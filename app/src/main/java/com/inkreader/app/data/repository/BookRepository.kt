@@ -8,8 +8,10 @@ import android.provider.OpenableColumns
 import com.inkreader.app.data.local.BookDao
 import com.inkreader.app.data.local.BookEntity
 import com.inkreader.app.data.local.BookShelfCrossRef
+import com.inkreader.app.data.local.BookTextFtsEntity
 import com.inkreader.app.data.local.BookmarkEntity
 import com.inkreader.app.data.local.HighlightEntity
+import com.inkreader.app.data.local.PageInkAnnotationEntity
 import com.inkreader.app.data.local.ShelfEntity
 import com.inkreader.app.data.local.TextReplacementEntity
 import com.inkreader.app.data.local.WatchedFolderEntity
@@ -40,10 +42,15 @@ import com.inkreader.app.parser.BookParseException
 import com.inkreader.app.parser.BookParser
 import com.inkreader.app.parser.BookTextSearcher
 import com.inkreader.app.parser.FormatDetector
+import com.inkreader.app.parser.FtsQuerySanitizer
 import com.inkreader.app.parser.ParsedBook
 import com.inkreader.app.parser.azw3.Azw3Parser
+import com.inkreader.app.parser.epub.ChapterBlock
+import com.inkreader.app.parser.epub.ChapterBlockParser
 import com.inkreader.app.parser.epub.EpubParser
 import com.inkreader.app.parser.pdf.PdfBookParser
+import com.inkreader.app.stylus.InkStroke
+import com.inkreader.app.stylus.PageInkCodec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -436,6 +443,7 @@ class BookRepository(
     }
 
     suspend fun deleteBookPermanently(bookId: String) = withContext(Dispatchers.IO) {
+        bookDao.deleteBookFts(bookId)
         bookDao.deleteBookById(bookId)
         File(booksRootDir, bookId).deleteRecursively()
     }
@@ -444,6 +452,7 @@ class BookRepository(
         val trashIds = bookDao.getAllBooksIncludingTrash()
             .filter { it.deletedAt != null }
             .map { it.id }
+        trashIds.forEach { bookDao.deleteBookFts(it) }
         bookDao.deleteAllTrashBooks()
         trashIds.forEach { File(booksRootDir, it).deleteRecursively() }
     }
@@ -614,14 +623,104 @@ class BookRepository(
         bookDao.deleteHighlightById(highlightId)
     }
 
+    // --- EMR Stylus Page Ink Annotations ---
+
+    fun observePageInk(bookId: String, unitIndex: Int, pageKey: String): Flow<List<InkStroke>> =
+        bookDao.observePageInk(bookId, unitIndex, pageKey).map { entity ->
+            PageInkCodec.decode(entity?.strokesPayload)
+        }
+
+    suspend fun savePageInk(
+        bookId: String,
+        unitIndex: Int,
+        pageKey: String,
+        strokes: List<InkStroke>
+    ) = withContext(Dispatchers.IO) {
+        if (strokes.isEmpty()) {
+            bookDao.deletePageInk(bookId, unitIndex, pageKey)
+        } else {
+            val encoded = PageInkCodec.encode(strokes)
+            bookDao.upsertPageInk(
+                PageInkAnnotationEntity(
+                    bookId = bookId,
+                    unitIndex = unitIndex,
+                    pageKey = pageKey,
+                    strokesPayload = encoded,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    suspend fun clearPageInk(bookId: String, unitIndex: Int, pageKey: String) =
+        withContext(Dispatchers.IO) {
+            bookDao.deletePageInk(bookId, unitIndex, pageKey)
+        }
+
+    // --- SQLite FTS4 Full-Text Indexing & Instant Offline Search ---
+
+    suspend fun ensureBookIndexedForFts(book: Book, content: BookContent) = withContext(Dispatchers.IO) {
+        if (content !is BookContent.Reflowable) return@withContext
+        if (bookDao.countBookFts(book.id) > 0) return@withContext
+        val baseDir = File(content.baseDir).canonicalFile
+        val entries = mutableListOf<BookTextFtsEntity>()
+        content.chapters.forEachIndexed { idx, ch ->
+            val blocks = runCatching { ChapterBlockParser.parseFile(baseDir, ch.relativePath) }.getOrDefault(emptyList())
+            val plain = buildString {
+                for (b in blocks) {
+                    when (b) {
+                        is ChapterBlock.Heading -> append(b.text).append('\n')
+                        is ChapterBlock.Paragraph -> append(b.text).append('\n')
+                        is ChapterBlock.Image, is ChapterBlock.Divider -> Unit
+                    }
+                }
+            }.trim()
+            if (plain.isNotEmpty()) {
+                entries += BookTextFtsEntity(
+                    bookId = book.id,
+                    bookTitle = book.title,
+                    unitIndex = idx,
+                    unitTitle = ch.title.ifBlank { "Chương ${idx + 1}" },
+                    contentText = plain
+                )
+            }
+        }
+        if (entries.isNotEmpty()) {
+            bookDao.deleteBookFts(book.id)
+            bookDao.insertFtsEntries(entries)
+        }
+    }
+
     suspend fun searchInBook(content: BookContent, query: String): List<SearchResult> =
         withContext(Dispatchers.IO) {
             when (content) {
-                is BookContent.Reflowable -> BookTextSearcher.searchReflowable(
-                    baseDir = File(content.baseDir),
-                    chapters = content.chapters,
-                    query = query
-                )
+                is BookContent.Reflowable -> {
+                    val ftsQuery = FtsQuerySanitizer.toMatchQuery(query)
+                    if (ftsQuery != null && bookDao.countBookFts(content.bookId) > 0) {
+                        val ftsRows = runCatching {
+                            bookDao.searchBookFts(content.bookId, ftsQuery, limit = 80)
+                        }.getOrDefault(emptyList())
+                        if (ftsRows.isNotEmpty()) {
+                            return@withContext ftsRows.map { row ->
+                                val (snippet, ratio) = FtsQuerySanitizer.extractSnippetAndProgress(
+                                    text = row.contentText,
+                                    rawQuery = query
+                                )
+                                SearchResult(
+                                    unitIndex = row.unitIndex,
+                                    chapterTitle = row.unitTitle,
+                                    snippet = snippet,
+                                    progressInUnit = ratio
+                                )
+                            }
+                        }
+                    }
+                    BookTextSearcher.searchReflowable(
+                        baseDir = File(content.baseDir),
+                        chapters = content.chapters,
+                        query = query
+                    )
+                }
                 is BookContent.Pdf -> emptyList()
             }
         }
@@ -650,7 +749,7 @@ class BookRepository(
             val root = JSONObject().apply {
                 put("backupVersion", 4)
                 put("appName", "InkReader")
-                put("appVersion", "0.1.0")
+                put("appVersion", "0.2.0")
                 put("exportedAt", System.currentTimeMillis())
                 put("shelves", JSONArray().apply {
                     shelves.forEach { s ->

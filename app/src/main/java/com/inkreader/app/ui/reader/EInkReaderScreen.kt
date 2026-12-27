@@ -65,11 +65,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -84,6 +87,7 @@ import com.inkreader.app.domain.model.HighlightColor
 import com.inkreader.app.domain.model.ReadingPreferences
 import com.inkreader.app.domain.model.SearchResult
 import com.inkreader.app.domain.model.TocItem
+import com.inkreader.app.stylus.StylusTool
 import com.inkreader.app.ui.theme.AppIcons
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
@@ -246,11 +250,20 @@ fun EInkReaderScreen(
                 val overallPct = (((state.currentUnitIndex + state.progressInUnit) / totalUnits.toFloat()) * 100f)
                     .coerceIn(0f, 100f)
 
+                val safeBottomDp = preferences.quickBarSafePaddingDp.dp
+
+                LaunchedEffect(content, state.currentUnitIndex) {
+                    if (content is BookContent.Pdf) {
+                        viewModel.setCurrentPageKey("pdf_${state.currentUnitIndex}")
+                    }
+                }
+
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .windowInsetsPadding(contentInsets)
                 ) {
+                    // Strictly isolated reading canvas (for partial-refresh friendly updates on E-Ink)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -279,6 +292,7 @@ fun EInkReaderScreen(
                                     chapterPage1Based = p
                                     chapterTotalPages = total
                                 },
+                                onPageKeyChanged = viewModel::setCurrentPageKey,
                                 modifier = Modifier.fillMaxSize()
                             )
 
@@ -294,10 +308,31 @@ fun EInkReaderScreen(
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
+
+                        // Transparent EMR Stylus overlay with Palm Rejection, Eraser flip, Side button & dirty-rect invalidation
+                        if (preferences.emrStylusEnabled) {
+                            AndroidView(
+                                modifier = Modifier.fillMaxSize(),
+                                factory = { ctx ->
+                                    EmrStylusOverlayView(ctx).apply {
+                                        activeTool = state.activeStylusTool
+                                        isDarkTheme = preferences.theme.isDark
+                                        setPersistedStrokes(state.pageInkStrokes)
+                                    }
+                                },
+                                update = { overlay ->
+                                    overlay.activeTool = state.activeStylusTool
+                                    overlay.isDarkTheme = preferences.theme.isDark
+                                    overlay.setPersistedStrokes(state.pageInkStrokes)
+                                    overlay.onStrokesChanged = viewModel::savePageInkStrokes
+                                    overlay.onToolToggledBySideButton = viewModel::setStylusTool
+                                }
+                            )
+                        }
                     }
 
                     if (preferences.showFooterStatus) {
-                        HorizontalDivider(thickness = 0.8.dp, color = borderColor)
+                        HorizontalDivider(thickness = 1.dp, color = borderColor)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -315,6 +350,9 @@ fun EInkReaderScreen(
                                 modifier = Modifier.weight(1f)
                             )
                             Spacer(Modifier.width(8.dp))
+                            val stylusMeta = if (preferences.emrStylusEnabled) {
+                                "${state.activeStylusTool.label} · "
+                            } else ""
                             val pageMeta = if (content is BookContent.Reflowable) {
                                 "Tr.$chapterPage1Based/$chapterTotalPages · ${"%.0f".format(overallPct)}%"
                             } else {
@@ -322,79 +360,142 @@ fun EInkReaderScreen(
                             }
                             val sysMeta = if (batteryPct in 0..100) "$clockLabel · ${batteryPct}%" else clockLabel
                             Text(
-                                text = "$pageMeta · $sysMeta",
+                                text = "$stylusMeta$pageMeta · $sysMeta",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = fgColor,
                                 maxLines = 1
                             )
                         }
                     }
+
+                    // Safe bottom buffer preventing accidental OS Quick Bar gestures on iFLYTEK AINOTE Air 2
+                    if (safeBottomDp > 0.dp) {
+                        Spacer(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(safeBottomDp)
+                                .background(bgColor)
+                        )
+                    }
                 }
 
-                // Zero-animation Top & Bottom E-Ink Chrome Bar
+                // Zero-animation Top & Bottom E-Ink Chrome Bar (strictly separated from central canvas)
                 if (state.showChrome) {
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, borderColor),
+                        border = BorderStroke(1.5.dp, borderColor),
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
                             .windowInsetsPadding(overlayInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 4.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            IconButton(onClick = onBack) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Quay lại")
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = state.book?.title.orEmpty(),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = unitTitle,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            IconButton(onClick = triggerEInkRefresh) {
-                                Icon(AppIcons.ContrastRefresh, contentDescription = "Làm mới E-Ink")
-                            }
-                            IconButton(onClick = { showSearchDialog = true }) {
-                                Icon(Icons.Default.Search, contentDescription = "Tìm trong sách")
-                            }
-                            IconButton(onClick = viewModel::addCurrentBookmark) {
-                                Icon(AppIcons.BookmarkAdd, contentDescription = "Đánh dấu")
-                            }
-                            if (content is BookContent.Pdf) {
-                                IconButton(onClick = { showManualPageNoteDialog = true }) {
-                                    Icon(AppIcons.NoteAdd, contentDescription = "Ghi chú trang")
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(onClick = onBack) {
+                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Quay lại")
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = state.book?.title.orEmpty(),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = unitTitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(onClick = triggerEInkRefresh) {
+                                    Icon(AppIcons.ContrastRefresh, contentDescription = "Làm mới E-Ink")
+                                }
+                                IconButton(onClick = { showSearchDialog = true }) {
+                                    Icon(Icons.Default.Search, contentDescription = "Tìm trong sách")
+                                }
+                                IconButton(onClick = viewModel::addCurrentBookmark) {
+                                    Icon(AppIcons.BookmarkAdd, contentDescription = "Đánh dấu")
+                                }
+                                if (content is BookContent.Pdf) {
+                                    IconButton(onClick = { showManualPageNoteDialog = true }) {
+                                        Icon(AppIcons.NoteAdd, contentDescription = "Ghi chú trang")
+                                    }
+                                }
+                                IconButton(onClick = { showTocDialog = true }) {
+                                    Icon(Icons.AutoMirrored.Filled.List, contentDescription = "Mục lục & ghi chú")
+                                }
+                                IconButton(onClick = { showDisplayDialog = true }) {
+                                    Icon(Icons.Default.Settings, contentDescription = "Cài đặt E-Ink")
                                 }
                             }
-                            IconButton(onClick = { showTocDialog = true }) {
-                                Icon(Icons.AutoMirrored.Filled.List, contentDescription = "Mục lục & ghi chú")
-                            }
-                            IconButton(onClick = { showDisplayDialog = true }) {
-                                Icon(Icons.Default.Settings, contentDescription = "Cài đặt E-Ink")
+
+                            if (preferences.emrStylusEnabled) {
+                                HorizontalDivider(thickness = 1.dp, color = borderColor)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "EMR:",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    StylusTool.entries.forEach { tool ->
+                                        val selected = state.activeStylusTool == tool
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            border = BorderStroke(1.dp, borderColor),
+                                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                                            modifier = Modifier.clickable { viewModel.setStylusTool(tool) }
+                                        ) {
+                                            Text(
+                                                text = tool.label,
+                                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                            )
+                                        }
+                                    }
+                                    if (state.pageInkStrokes.isNotEmpty()) {
+                                        Spacer(Modifier.width(4.dp))
+                                        OutlinedButton(
+                                            onClick = viewModel::undoLastInkStroke,
+                                            border = BorderStroke(1.dp, borderColor)
+                                        ) {
+                                            Text("Hoàn tác (${state.pageInkStrokes.size})", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                        OutlinedButton(
+                                            onClick = viewModel::clearCurrentPageInk,
+                                            border = BorderStroke(1.dp, borderColor)
+                                        ) {
+                                            Text("Xóa mực trang", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
 
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, borderColor),
+                        border = BorderStroke(1.5.dp, borderColor),
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
                             .windowInsetsPadding(overlayInsets.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                            .padding(bottom = safeBottomDp)
                     ) {
                         Column(
                             modifier = Modifier
@@ -445,7 +546,7 @@ fun EInkReaderScreen(
                     }
                 }
 
-                // Touch/Stylus selection quick highlight strip
+                // Touch/Stylus selection quick highlight strip (safely above AINOTE Quick Bar)
                 state.activeSelection?.let { selection ->
                     Surface(
                         shape = RoundedCornerShape(8.dp),
@@ -454,7 +555,7 @@ fun EInkReaderScreen(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .windowInsetsPadding(overlayInsets.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-                            .padding(bottom = 28.dp, start = 14.dp, end = 14.dp)
+                            .padding(bottom = safeBottomDp + 16.dp, start = 14.dp, end = 14.dp)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),

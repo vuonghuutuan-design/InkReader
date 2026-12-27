@@ -13,12 +13,16 @@ import com.inkreader.app.domain.model.HighlightColor
 import com.inkreader.app.domain.model.ReadingPreferences
 import com.inkreader.app.domain.model.SearchResult
 import com.inkreader.app.domain.model.TextReplacement
+import com.inkreader.app.stylus.InkStroke
+import com.inkreader.app.stylus.StylusTool
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -43,9 +47,12 @@ data class ReaderUiState(
     val isSearching: Boolean = false,
     val showChrome: Boolean = false,
     val error: String? = null,
-    val textReplacements: List<TextReplacement> = emptyList()
+    val textReplacements: List<TextReplacement> = emptyList(),
+    val activeStylusTool: StylusTool = StylusTool.PEN,
+    val pageInkStrokes: List<InkStroke> = emptyList()
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class ReaderViewModel(
     private val bookId: String,
     private val repository: BookRepository,
@@ -65,8 +72,20 @@ class ReaderViewModel(
     private val isSearching = MutableStateFlow(false)
     private val showChrome = MutableStateFlow(false)
     private val errorFlow = MutableStateFlow<String?>(null)
+    private val activeStylusTool = MutableStateFlow(StylusTool.PEN)
+    private val currentPageKey = MutableStateFlow("ch_0_p_0")
 
     private var searchJob: Job? = null
+
+    private val pageInkFlow = combine(currentUnitIndex, currentPageKey) { unit, key ->
+        unit to key
+    }.flatMapLatest { (unit, key) ->
+        repository.observePageInk(bookId, unit, key)
+    }
+
+    private val stylusFlow = combine(activeStylusTool, pageInkFlow) { tool, strokes ->
+        tool to strokes
+    }
 
     private val baseFlow = combine(
         isLoading,
@@ -102,8 +121,9 @@ class ReaderViewModel(
         baseFlow,
         annotationsFlow,
         searchFlow,
-        repository.observeTextReplacements()
-    ) { base, ann, search, replacements ->
+        repository.observeTextReplacements(),
+        stylusFlow
+    ) { base, ann, search, replacements, stylus ->
         ReaderUiState(
             isLoading = base.isLoading,
             book = base.book,
@@ -120,7 +140,9 @@ class ReaderViewModel(
             isSearching = search.isSearching,
             showChrome = search.showChrome,
             error = search.error,
-            textReplacements = replacements
+            textReplacements = replacements,
+            activeStylusTool = stylus.first,
+            pageInkStrokes = stylus.second
         )
     }.stateIn(
         scope = viewModelScope,
@@ -144,11 +166,47 @@ class ReaderViewModel(
                 .onSuccess { loaded ->
                     contentFlow.value = loaded
                     isLoading.value = false
+                    // Warm SQLite FTS4 full-text index in background for instant offline search
+                    launch {
+                        runCatching { repository.ensureBookIndexedForFts(book, loaded) }
+                    }
                 }
                 .onFailure { err ->
                     errorFlow.value = err.message ?: "Không mở được nội dung sách."
                     isLoading.value = false
                 }
+        }
+    }
+
+    fun setCurrentPageKey(pageKey: String) {
+        if (pageKey.isNotBlank() && currentPageKey.value != pageKey) {
+            currentPageKey.value = pageKey
+        }
+    }
+
+    fun setStylusTool(tool: StylusTool) {
+        activeStylusTool.value = tool
+    }
+
+    fun savePageInkStrokes(strokes: List<InkStroke>) {
+        val unit = currentUnitIndex.value
+        val key = currentPageKey.value
+        viewModelScope.launch {
+            repository.savePageInk(bookId, unit, key, strokes)
+        }
+    }
+
+    fun undoLastInkStroke() {
+        val current = uiState.value.pageInkStrokes
+        if (current.isEmpty()) return
+        savePageInkStrokes(current.dropLast(1))
+    }
+
+    fun clearCurrentPageInk() {
+        val unit = currentUnitIndex.value
+        val key = currentPageKey.value
+        viewModelScope.launch {
+            repository.clearPageInk(bookId, unit, key)
         }
     }
 

@@ -49,6 +49,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextMeasurer
@@ -106,7 +107,8 @@ fun EInkBookView(
     textReplacements: List<TextReplacement> = emptyList(),
     externalPageNavSeq: Int = 0,
     externalPageNavDir: Int = 0,
-    onPageStatusChanged: (page1Based: Int, totalPages: Int) -> Unit = { _, _ -> }
+    onPageStatusChanged: (page1Based: Int, totalPages: Int) -> Unit = { _, _ -> },
+    onPageKeyChanged: (String) -> Unit = {}
 ) {
     val safeChapterIndex = chapterIndex.coerceIn(0, (content.chapters.size - 1).coerceAtLeast(0))
     val chapter = content.chapters.getOrNull(safeChapterIndex) ?: return
@@ -290,6 +292,7 @@ fun EInkBookView(
                 val latestOnHighlightTap by rememberUpdatedState(onHighlightTapped)
                 val latestOnPageTurned by rememberUpdatedState(onPageTurned)
                 val latestOnCenterTap by rememberUpdatedState(onCenterTap)
+                val latestOnPageKey by rememberUpdatedState(onPageKeyChanged)
 
                 val totalChars = remember(displayBlocks) {
                     (displayBlocks.lastOrNull()?.endChar ?: 1).coerceAtLeast(1)
@@ -432,6 +435,166 @@ fun EInkBookView(
                             }
                         }
                     }
+                } else if (preferences.useBitmapPageEngine && !useDualPage) {
+                    val engineState by produceState<EInkPageBitmapEngine?>(
+                        initialValue = null,
+                        displayBlocks,
+                        chapterHighlights,
+                        totalWidthPx,
+                        totalHeightPx,
+                        preferences.theme,
+                        preferences.fontFamily,
+                        preferences.fontSizeSp,
+                        preferences.lineHeight,
+                        preferences.boldWeightBoost,
+                        preferences.emboldenStrokeWidth,
+                        preferences.marginHorizontalDp,
+                        preferences.marginVerticalDp,
+                        preferences.paragraphSpacingDp,
+                        preferences.textAlignMode,
+                        baseDir.path
+                    ) {
+                        val built = EInkPageBitmapEngine.build(
+                            blocks = displayBlocks,
+                            highlights = chapterHighlights,
+                            preferences = preferences,
+                            canvasWidthPx = totalWidthPx,
+                            canvasHeightPx = totalHeightPx,
+                            density = density.density,
+                            scaledDensity = density.density * density.fontScale,
+                            baseDir = baseDir
+                        )
+                        value = built
+                        awaitDispose { built.clear() }
+                    }
+
+                    val engine = engineState
+                    if (engine == null) {
+                        Text(
+                            text = "Đang chuẩn bị trang E-Ink...",
+                            color = fgColor,
+                            modifier = Modifier.align(Alignment.Center)
+                        )
+                    } else {
+                        var currentPageIndex by remember(safeChapterIndex) {
+                            mutableIntStateOf(engine.findPageForRatio(totalChars, initialProgressInChapter))
+                        }
+                        var anchorChar by remember(safeChapterIndex) {
+                            mutableIntStateOf((initialProgressInChapter * totalChars).toInt().coerceIn(0, totalChars))
+                        }
+
+                        LaunchedEffect(engine) {
+                            currentPageIndex = engine.findPageForChar(anchorChar)
+                        }
+
+                        LaunchedEffect(jumpSeq, engine) {
+                            if (jumpSeq > 0L) {
+                                val targetChar = (initialProgressInChapter * totalChars).toInt().coerceIn(0, totalChars)
+                                anchorChar = targetChar
+                                currentPageIndex = engine.findPageForChar(targetChar)
+                            }
+                        }
+
+                        val safePageIndex = currentPageIndex.coerceIn(0, (engine.pageCount - 1).coerceAtLeast(0))
+                        var currentBitmap by remember(engine, safePageIndex) {
+                            mutableStateOf(engine.getCached(safePageIndex))
+                        }
+
+                        LaunchedEffect(engine, safePageIndex) {
+                            latestOnPageStatus(safePageIndex + 1, engine.pageCount.coerceAtLeast(1))
+                            latestOnPageKey("ch_${safeChapterIndex}_p_${safePageIndex}")
+                            if (currentBitmap == null) {
+                                currentBitmap = engine.renderPage(safePageIndex)
+                            }
+                            engine.prefetchAdjacent(safePageIndex, this)
+                        }
+
+                        fun goToBitmapPage(newIndex: Int) {
+                            val clamped = newIndex.coerceIn(0, (engine.pageCount - 1).coerceAtLeast(0))
+                            if (clamped != currentPageIndex) {
+                                currentPageIndex = clamped
+                                val spec = engine.pageSpecs.getOrNull(clamped)
+                                if (spec != null) {
+                                    anchorChar = spec.startChar
+                                    val ratio = if (engine.pageCount <= 1) 0f else clamped.toFloat() / (engine.pageCount - 1).toFloat()
+                                    latestOnProgress(safeChapterIndex, ratio.coerceIn(0f, 1f))
+                                }
+                                latestOnPageTurned()
+                            }
+                        }
+
+                        fun turnNextBitmap() {
+                            if (safePageIndex + 1 < engine.pageCount) {
+                                goToBitmapPage(safePageIndex + 1)
+                            } else if (safeChapterIndex + 1 < content.chapters.size) {
+                                latestOnChapter(safeChapterIndex + 1, false)
+                                latestOnPageTurned()
+                            }
+                        }
+
+                        fun turnPrevBitmap() {
+                            if (safePageIndex > 0) {
+                                goToBitmapPage(safePageIndex - 1)
+                            } else if (safeChapterIndex > 0) {
+                                latestOnChapter(safeChapterIndex - 1, true)
+                                latestOnPageTurned()
+                            }
+                        }
+
+                        LaunchedEffect(externalPageNavSeq) {
+                            if (externalPageNavSeq > 0) {
+                                if (externalPageNavDir > 0) turnNextBitmap()
+                                else if (externalPageNavDir < 0) turnPrevBitmap()
+                            }
+                        }
+
+                        DisposableEffect(preferences.volumeKeysTurnPage, safePageIndex, engine.pageCount, safeChapterIndex) {
+                            KeyNavigationBridge.onVolumeKey = if (preferences.volumeKeysTurnPage) {
+                                { isNext ->
+                                    if (isNext) turnNextBitmap() else turnPrevBitmap()
+                                    true
+                                }
+                            } else null
+                            onDispose { KeyNavigationBridge.onVolumeKey = null }
+                        }
+
+                        val bgColorInt = remember(preferences.theme) {
+                            android.graphics.Color.parseColor(preferences.theme.backgroundHex)
+                        }
+
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { ctx ->
+                                EInkBitmapPageView(ctx).apply {
+                                    backgroundColorInt = bgColorInt
+                                    tapZonePreset = preferences.tapZonePreset
+                                }
+                            },
+                            update = { view ->
+                                view.backgroundColorInt = bgColorInt
+                                view.tapZonePreset = preferences.tapZonePreset
+                                view.pageBitmap = currentBitmap
+                                view.onTapAction = { action ->
+                                    when (action) {
+                                        TapZoneAction.PREV_PAGE -> turnPrevBitmap()
+                                        TapZoneAction.NEXT_PAGE -> turnNextBitmap()
+                                        TapZoneAction.TOGGLE_MENU -> latestOnCenterTap()
+                                    }
+                                }
+                                view.onLongPressAt = { lx, ly ->
+                                    val hit = engine.hitTestTextAt(safePageIndex, lx, ly)
+                                    if (hit != null) {
+                                        if (hit.primaryHighlightId != null) {
+                                            latestOnHighlightTap(hit.primaryHighlightId)
+                                        } else {
+                                            val ratio = (hit.charOffset.toFloat() / totalChars.toFloat()).coerceIn(0f, 1f)
+                                            latestOnSelection(hit.text, ratio)
+                                        }
+                                    }
+                                }
+                            }
+                        )
+                    }
                 } else {
                     val pages = remember(
                         displayBlocks,
@@ -488,6 +651,7 @@ fun EInkBookView(
 
                     LaunchedEffect(leftIndex, pages.size) {
                         latestOnPageStatus(leftIndex + 1, pages.size.coerceAtLeast(1))
+                        latestOnPageKey("ch_${safeChapterIndex}_p_${leftIndex}")
                     }
 
                     fun goToPage(newIndex: Int) {
@@ -545,13 +709,12 @@ fun EInkBookView(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .pointerInput(leftIndex, step, pages.size, safeChapterIndex, content.chapters.size) {
+                            .pointerInput(leftIndex, step, pages.size, safeChapterIndex, content.chapters.size, preferences.tapZonePreset) {
                                 detectTapGestures { tap ->
-                                    val ratioX = tap.x / size.width.coerceAtLeast(1)
-                                    when {
-                                        ratioX < 0.28f -> turnPrev()
-                                        ratioX > 0.72f -> turnNext()
-                                        else -> latestOnCenterTap()
+                                    when (TapZoneResolver.resolve(tap.x, tap.y, size.width, size.height, preferences.tapZonePreset)) {
+                                        TapZoneAction.PREV_PAGE -> turnPrev()
+                                        TapZoneAction.NEXT_PAGE -> turnNext()
+                                        TapZoneAction.TOGGLE_MENU -> latestOnCenterTap()
                                     }
                                 }
                             }
@@ -997,7 +1160,7 @@ private fun findPageForChar(pages: List<EInkReaderPage>, charOffset: Int): Int {
     return if (idx >= 0) idx else pages.lastIndex
 }
 
-private object EpubImageCache {
+internal object EpubImageCache {
     private val cache = object : LruCache<String, Bitmap>(max(8 * 1024, (Runtime.getRuntime().maxMemory() / 1024L / 8L).toInt())) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
     }

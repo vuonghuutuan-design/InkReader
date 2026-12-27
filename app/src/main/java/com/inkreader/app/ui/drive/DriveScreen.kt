@@ -313,14 +313,24 @@ fun DriveScreen(
                         }
                     }
                     if (state.selectedIds.isNotEmpty()) {
-                        Button(
-                            onClick = viewModel::downloadSelectedBooks,
-                            enabled = !state.isDownloading,
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Icon(AppIcons.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Tải ${state.selectedIds.size} sách")
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = viewModel::enqueueBackgroundDownloadSelected,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text("Tải nền", style = MaterialTheme.typography.labelMedium)
+                            }
+                            Button(
+                                onClick = viewModel::downloadSelectedBooks,
+                                enabled = !state.isDownloading,
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Icon(AppIcons.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Tải ${state.selectedIds.size} sách")
+                            }
                         }
                     }
                 }
@@ -400,6 +410,7 @@ fun DriveScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
+                    contentPadding = PaddingValues(bottom = 32.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     items(state.items, key = { it.id }) { item ->

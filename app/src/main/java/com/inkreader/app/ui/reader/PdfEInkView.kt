@@ -142,13 +142,12 @@ fun PdfEInkView(
             .fillMaxSize()
             .background(bgColor)
             .transformable(state = transformState, canPan = { scale > 1.02f })
-            .pointerInput(safePage, renderer.pageCount) {
+            .pointerInput(safePage, renderer.pageCount, preferences.tapZonePreset) {
                 detectTapGestures { tap ->
-                    val ratio = tap.x / size.width.coerceAtLeast(1)
-                    when {
-                        ratio < 0.28f -> turnPrev()
-                        ratio > 0.72f -> turnNext()
-                        else -> onCenterTap()
+                    when (TapZoneResolver.resolve(tap.x, tap.y, size.width, size.height, preferences.tapZonePreset)) {
+                        TapZoneAction.PREV_PAGE -> turnPrev()
+                        TapZoneAction.NEXT_PAGE -> turnNext()
+                        TapZoneAction.TOGGLE_MENU -> onCenterTap()
                     }
                 }
             }
@@ -170,11 +169,26 @@ fun PdfEInkView(
             }
     ) {
         val totalWidthPx = with(density) { maxWidth.toPx().toInt() }.coerceAtLeast(320)
-        var pageBitmap by remember { mutableStateOf<Bitmap?>(null) }
+        var pageBitmap by remember(safePage, totalWidthPx, preferences.autoCropPdfMargins) {
+            mutableStateOf(
+                renderer.getCachedPage(
+                    pageIndex = safePage,
+                    targetWidthPx = totalWidthPx,
+                    cropMargins = preferences.autoCropPdfMargins
+                )
+            )
+        }
 
         LaunchedEffect(safePage, totalWidthPx, preferences.autoCropPdfMargins) {
-            pageBitmap = renderer.renderPage(
-                pageIndex = safePage,
+            if (pageBitmap == null) {
+                pageBitmap = renderer.renderPage(
+                    pageIndex = safePage,
+                    targetWidthPx = totalWidthPx,
+                    cropMargins = preferences.autoCropPdfMargins
+                )
+            }
+            renderer.prefetchAdjacent(
+                currentPage = safePage,
                 targetWidthPx = totalWidthPx,
                 cropMargins = preferences.autoCropPdfMargins
             )

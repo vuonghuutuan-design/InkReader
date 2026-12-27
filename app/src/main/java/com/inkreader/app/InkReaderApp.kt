@@ -5,6 +5,7 @@ import com.inkreader.app.data.local.AppDatabase
 import com.inkreader.app.data.preferences.ReadingPreferencesStore
 import com.inkreader.app.data.repository.BookRepository
 import com.inkreader.app.drive.DrivePreferencesStore
+import com.inkreader.app.drive.DriveSyncScheduler
 
 class InkReaderApp : Application() {
     val database: AppDatabase by lazy { AppDatabase.getInstance(this) }
@@ -15,5 +16,10 @@ class InkReaderApp : Application() {
             context = this,
             bookDao = database.bookDao()
         )
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        DriveSyncScheduler.schedulePeriodicBackupSync(this)
     }
 }

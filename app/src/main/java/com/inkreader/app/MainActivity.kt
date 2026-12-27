@@ -3,6 +3,7 @@ package com.inkreader.app
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
@@ -26,6 +27,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        disableActivityTransitions(isClose = false)
         enableEdgeToEdge()
         incomingFileUri = extractViewUri(intent)
 
@@ -76,6 +78,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun finish() {
+        super.finish()
+        disableActivityTransitions(isClose = true)
+    }
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (volumeKeysEnabled) {
             val handler = KeyNavigationBridge.onVolumeKey
@@ -98,5 +105,18 @@ class MainActivity : ComponentActivity() {
 
     private fun extractViewUri(intent: Intent?): Uri? {
         return if (intent?.action == Intent.ACTION_VIEW) intent.data else null
+    }
+
+    private fun disableActivityTransitions(isClose: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(
+                if (isClose) OVERRIDE_TRANSITION_CLOSE else OVERRIDE_TRANSITION_OPEN,
+                0,
+                0
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        }
     }
 }

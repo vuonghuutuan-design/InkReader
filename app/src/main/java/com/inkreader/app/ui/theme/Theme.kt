@@ -1,11 +1,23 @@
 package com.inkreader.app.ui.theme
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.IndicationNodeFactory
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.LocalOverscrollConfiguration
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.node.DrawModifierNode
 import com.inkreader.app.domain.model.EInkTheme
 
 private val PureWhiteEInkColors = lightColorScheme(
@@ -27,8 +39,8 @@ private val PureWhiteEInkColors = lightColorScheme(
     surfaceContainerLow = Color(0xFFFAFAFA),
     surfaceContainer = Color(0xFFF4F4F4),
     surfaceContainerHigh = Color(0xFFEEEEEE),
-    outline = Color(0xFF1A1A1A),
-    outlineVariant = Color(0xFF555555)
+    outline = Color(0xFF000000),
+    outlineVariant = Color(0xFF333333)
 )
 
 private val WarmPaperEInkColors = lightColorScheme(
@@ -51,7 +63,7 @@ private val WarmPaperEInkColors = lightColorScheme(
     surfaceContainer = Color(0xFFECE6D8),
     surfaceContainerHigh = Color(0xFFE2DAC8),
     outline = Color(0xFF2A241D),
-    outlineVariant = Color(0xFF5A5146)
+    outlineVariant = Color(0xFF4A4136)
 )
 
 private val NightEInkColors = darkColorScheme(
@@ -77,6 +89,22 @@ private val NightEInkColors = darkColorScheme(
     outlineVariant = Color(0xFF888888)
 )
 
+/**
+ * Zero-ripple indication for E-Ink displays: eliminates animated circular gray ripple fades
+ * that leave persistent ghosting artifacts on Carta 1200 screens.
+ */
+private object NoRippleIndication : IndicationNodeFactory {
+    override fun create(interactionSource: InteractionSource): DelegatableNode = object : Modifier.Node(), DrawModifierNode {
+        override fun ContentDrawScope.draw() {
+            drawContent()
+        }
+    }
+
+    override fun equals(other: Any?): Boolean = other === this
+    override fun hashCode(): Int = 0
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun InkReaderTheme(
     einkTheme: EInkTheme = EInkTheme.PURE_WHITE,
@@ -90,7 +118,13 @@ fun InkReaderTheme(
 
     MaterialTheme(
         colorScheme = colors,
-        typography = Typography(),
-        content = content
-    )
+        typography = Typography()
+    ) {
+        CompositionLocalProvider(
+            LocalRippleConfiguration provides null,
+            LocalIndication provides NoRippleIndication,
+            LocalOverscrollConfiguration provides null,
+            content = content
+        )
+    }
 }

@@ -177,4 +177,50 @@ interface BookDao {
 
     @Query("DELETE FROM text_replacements WHERE id = :id")
     suspend fun deleteTextReplacementById(id: Long)
+
+    // --- EMR Stylus Page Ink Annotations ---
+
+    @Query("SELECT * FROM page_ink_annotations WHERE bookId = :bookId AND unitIndex = :unitIndex AND pageKey = :pageKey LIMIT 1")
+    fun observePageInk(bookId: String, unitIndex: Int, pageKey: String): Flow<PageInkAnnotationEntity?>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPageInk(annotation: PageInkAnnotationEntity)
+
+    @Query("DELETE FROM page_ink_annotations WHERE bookId = :bookId AND unitIndex = :unitIndex AND pageKey = :pageKey")
+    suspend fun deletePageInk(bookId: String, unitIndex: Int, pageKey: String)
+
+    @Query("DELETE FROM page_ink_annotations WHERE bookId = :bookId")
+    suspend fun clearBookInk(bookId: String)
+
+    // --- SQLite FTS4 Offline Full-Text Search ---
+
+    @Insert
+    suspend fun insertFtsEntries(entries: List<BookTextFtsEntity>)
+
+    @Query("DELETE FROM book_text_fts WHERE bookId = :bookId")
+    suspend fun deleteBookFts(bookId: String)
+
+    @Query("SELECT COUNT(*) FROM book_text_fts WHERE bookId = :bookId")
+    suspend fun countBookFts(bookId: String): Int
+
+    @Query(
+        """
+        SELECT bookId, bookTitle, unitIndex, unitTitle, contentText
+        FROM book_text_fts
+        WHERE bookId = :bookId AND book_text_fts MATCH :matchQuery
+        ORDER BY unitIndex ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun searchBookFts(bookId: String, matchQuery: String, limit: Int = 80): List<BookTextFtsEntity>
+
+    @Query(
+        """
+        SELECT bookId, bookTitle, unitIndex, unitTitle, contentText
+        FROM book_text_fts
+        WHERE book_text_fts MATCH :matchQuery
+        LIMIT :limit
+        """
+    )
+    suspend fun searchLibraryFts(matchQuery: String, limit: Int = 50): List<BookTextFtsEntity>
 }

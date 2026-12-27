@@ -96,6 +96,18 @@ class PdfPageRenderer(filePath: String) : Closeable {
     val pageCount: Int
         get() = renderer.pageCount
 
+    fun getCachedPage(
+        pageIndex: Int,
+        targetWidthPx: Int,
+        cropMargins: Boolean = false
+    ): Bitmap? {
+        if (pageIndex !in 0 until renderer.pageCount) return null
+        val safeWidth = targetWidthPx.coerceIn(320, 2400)
+        val cacheKey = "${pageIndex}_${safeWidth}_$cropMargins"
+        val bmp = cache.get(cacheKey)
+        return if (bmp != null && !bmp.isRecycled) bmp else null
+    }
+
     suspend fun renderPage(
         pageIndex: Int,
         targetWidthPx: Int,
@@ -136,6 +148,25 @@ class PdfPageRenderer(filePath: String) : Closeable {
         }
     }
 
+    /**
+     * Off-thread pre-renders adjacent PDF pages (`X+1` then `X-1`) into RAM cache
+     * for instant E-Ink page swaps on iFLYTEK AINOTE Air 2.
+     */
+    suspend fun prefetchAdjacent(
+        currentPage: Int,
+        targetWidthPx: Int,
+        cropMargins: Boolean
+    ) = withContext(Dispatchers.IO) {
+        val next = currentPage + 1
+        val prev = currentPage - 1
+        if (next in 0 until renderer.pageCount && getCachedPage(next, targetWidthPx, cropMargins) == null) {
+            renderPage(next, targetWidthPx, cropMargins)
+        }
+        if (prev in 0 until renderer.pageCount && getCachedPage(prev, targetWidthPx, cropMargins) == null) {
+            renderPage(prev, targetWidthPx, cropMargins)
+        }
+    }
+
     override fun close() {
         cache.evictAll()
         runCatching { renderer.close() }
@@ -145,7 +176,7 @@ class PdfPageRenderer(filePath: String) : Closeable {
     private companion object {
         fun maxMemoryKb(): Int {
             val maxKb = (Runtime.getRuntime().maxMemory() / 1024L).toInt()
-            return (maxKb / 6).coerceAtLeast(8 * 1024)
+            return (maxKb / 6).coerceAtLeast(12 * 1024)
         }
     }
 }

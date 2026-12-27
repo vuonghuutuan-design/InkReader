@@ -2,6 +2,7 @@ package com.inkreader.app.data.local
 
 import androidx.room.Entity
 import androidx.room.ForeignKey
+import androidx.room.Fts4
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.inkreader.app.domain.model.Shelf
@@ -72,3 +73,41 @@ data class TextReplacementEntity(
         createdAt = createdAt
     )
 }
+
+/**
+ * Persists EMR Stylus freehand pen & highlighter strokes per page on iFLYTEK AINOTE Air 2.
+ */
+@Entity(
+    tableName = "page_ink_annotations",
+    primaryKeys = ["bookId", "unitIndex", "pageKey"],
+    foreignKeys = [
+        ForeignKey(
+            entity = BookEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["bookId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["bookId", "unitIndex"])]
+)
+data class PageInkAnnotationEntity(
+    val bookId: String,
+    val unitIndex: Int,
+    val pageKey: String,
+    val strokesPayload: String,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+/**
+ * SQLite FTS4 virtual table indexing chapter text and book metadata for instant offline full-text search
+ * on low-power E-Ink devices (compatible with all Android 11+ OEM SQLite builds).
+ */
+@Fts4
+@Entity(tableName = "book_text_fts")
+data class BookTextFtsEntity(
+    val bookId: String,
+    val bookTitle: String,
+    val unitIndex: Int,
+    val unitTitle: String,
+    val contentText: String
+)

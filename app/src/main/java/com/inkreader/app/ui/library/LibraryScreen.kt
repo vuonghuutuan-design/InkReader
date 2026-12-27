@@ -486,6 +486,7 @@ fun LibraryScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
+                    contentPadding = PaddingValues(bottom = preferences.quickBarSafePaddingDp.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(state.books, key = { it.id }) { book ->

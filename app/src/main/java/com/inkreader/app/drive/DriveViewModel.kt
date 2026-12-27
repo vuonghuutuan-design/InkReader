@@ -476,11 +476,12 @@ class DriveViewModel(
                         expiresAtMs = auth.expiresAtMs,
                         email = auth.email.ifBlank { "Tài khoản Google" }
                     )
+                    DriveSyncScheduler.schedulePeriodicBackupSync(appContext)
                     mutableState.update {
                         it.copy(
                             isLoading = false,
                             downloadProgressLabel = null,
-                            message = "Đã đăng nhập Google Drive: ${auth.email.ifBlank { "Thành công" }}"
+                            message = "Đã đăng nhập Google Drive: ${auth.email.ifBlank { "Thành công" }} (đã bật đồng bộ nền WorkManager)"
                         )
                     }
                     openRootMyDrive()
@@ -508,6 +509,33 @@ class DriveViewModel(
                     it.copy(breadcrumbs = emptyList(), items = emptyList(), message = "Đã ngắt đăng nhập Google Drive.")
                 }
             }
+        }
+    }
+
+    fun enqueueBackgroundDownloadSelected() {
+        val cur = uiState.value
+        val targets = cur.items.filter { !it.isFolder && it.id in cur.selectedIds }
+        if (targets.isEmpty()) return
+        targets.forEach { item ->
+            DriveSyncScheduler.enqueueBookDownload(
+                context = appContext,
+                fileId = item.id,
+                fileName = item.name,
+                webUrl = item.webUrl
+            )
+        }
+        mutableState.update {
+            it.copy(
+                selectedIds = emptySet(),
+                message = "Đã xếp hàng tải nền ${targets.size} sách qua WorkManager (an toàn khi tắt màn hình E-Ink)."
+            )
+        }
+    }
+
+    fun scheduleBackgroundBackupSync() {
+        DriveSyncScheduler.enqueueImmediateBackupSync(appContext)
+        mutableState.update {
+            it.copy(message = "Đã lên lịch đồng bộ tiến độ nền lên Google Drive (WorkManager).")
         }
     }
 

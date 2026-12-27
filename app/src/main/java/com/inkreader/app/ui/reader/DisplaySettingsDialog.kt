@@ -34,6 +34,7 @@ import com.inkreader.app.domain.model.ReaderFontFamily
 import com.inkreader.app.domain.model.ReadingMode
 import com.inkreader.app.domain.model.ReadingPreferences
 import com.inkreader.app.domain.model.ScreenOrientationLock
+import com.inkreader.app.domain.model.TapZonePreset
 import com.inkreader.app.domain.model.TextAlignMode
 import kotlin.math.roundToInt
 
@@ -49,11 +50,11 @@ fun DisplaySettingsDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface,
-        title = { Text("Hiển thị & Tối ưu E-Ink", fontWeight = FontWeight.Bold) },
+        title = { Text("Hiển thị & Tối ưu AINOTE Air 2", fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier
-                    .heightIn(max = 500.dp)
+                    .heightIn(max = 520.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -123,6 +124,13 @@ fun DisplaySettingsDialog(
                     }
 
                     LabeledSlider(
+                        title = "Bù độ dày nét mực (Embolden): ${"%.2f".format(preferences.emboldenStrokeWidth)} px",
+                        value = preferences.emboldenStrokeWidth,
+                        range = 0.0f..1.2f,
+                        onChange = { v -> onUpdate { it.copy(emboldenStrokeWidth = v) } }
+                    )
+
+                    LabeledSlider(
                         title = "Cỡ chữ: ${preferences.fontSizeSp} sp",
                         value = preferences.fontSizeSp.toFloat(),
                         range = 14f..34f,
@@ -169,6 +177,11 @@ fun DisplaySettingsDialog(
                     }
 
                     EInkSwitchRow(
+                        title = "Động cơ Bitmap nạp trước X-1/X/X+1 (0ms)",
+                        checked = preferences.useBitmapPageEngine,
+                        onCheckedChange = { v -> onUpdate { it.copy(useBitmapPageEngine = v) } }
+                    )
+                    EInkSwitchRow(
                         title = "Tự nối dòng văn bản cũ",
                         checked = preferences.autoJoinBrokenLines,
                         onCheckedChange = { v -> onUpdate { it.copy(autoJoinBrokenLines = v) } }
@@ -190,7 +203,7 @@ fun DisplaySettingsDialog(
                         }
                     }
                     EInkSwitchRow(
-                        title = "Tự cắt lề trắng PDF",
+                        title = "Tự cắt lề trắng PDF (Fit-to-Width 8.2\")",
                         checked = preferences.autoCropPdfMargins,
                         onCheckedChange = { v -> onUpdate { it.copy(autoCropPdfMargins = v) } }
                     )
@@ -204,6 +217,34 @@ fun DisplaySettingsDialog(
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+                Text("Vùng chạm lật trang (ACTION_UP tức thì):", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TapZonePreset.entries.forEach { preset ->
+                        EInkOptionChip(
+                            label = preset.label,
+                            selected = preferences.tapZonePreset == preset,
+                            onClick = { onUpdate { it.copy(tapZonePreset = preset) } }
+                        )
+                    }
+                }
+
+                Text("Vùng an toàn đáy (tránh Quick Bar AINOTE):", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                val safePadChoices = listOf(0 to "0dp", 24 to "24dp", 32 to "32dp (Khuyên dùng)", 40 to "40dp")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    safePadChoices.forEach { (pad, label) ->
+                        EInkOptionChip(
+                            label = label,
+                            selected = preferences.quickBarSafePaddingDp == pad,
+                            onClick = { onUpdate { it.copy(quickBarSafePaddingDp = pad) } }
+                        )
+                    }
+                }
+
+                EInkSwitchRow(
+                    title = "Bút EMR Stylus (Viết / Đánh dấu / Tẩy đuôi bút & Palm Rejection)",
+                    checked = preferences.emrStylusEnabled,
+                    onCheckedChange = { v -> onUpdate { it.copy(emrStylusEnabled = v) } }
+                )
                 EInkSwitchRow(
                     title = "Thanh chân trang (Chương · Trang · Pin)",
                     checked = preferences.showFooterStatus,
